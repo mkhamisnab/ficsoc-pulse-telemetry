@@ -1,12 +1,12 @@
 # CLAUDE CODE MASTER IMPLEMENTATION DIRECTIVE
 ## FICSOC-PULSE-TELEMETRY — PROJECT CONSTITUTION
 
-**Constitution version:** 1.0.2 (supersedes the v1.0.0 directive)  
+**Constitution version:** 1.0.3 (supersedes v1.0.2 and the v1.0.0 directive; v1.0.3 changes are consistency updates only)  
 **Status:** PROPOSED — PENDING INDEPENDENT REVIEW AND FOUNDER APPROVAL  
-**Companion documents:** SPEC.md (FPT-SPEC-001 v1.0.2), threat-model.md (FPT-THREAT-001 v1.0.2)  
+**Companion documents:** SPEC.md (FPT-SPEC-001 v1.0.3), threat-model.md (FPT-THREAT-001 v1.0.3)  
 **Subordinate directive:** CLAUDE-IMPLEMENTATION-PROMPT.md
 
-> Until the founder approves this v1.0.2 constitution, the v1.0.0 constitution remains in force for anything v1.0.2 does not make stricter. Nothing in this revision authorizes Phase 1.
+> Until the founder approves this v1.0.3 constitution, the v1.0.0 constitution remains in force for anything v1.0.2 does not make stricter. Nothing in this revision authorizes Phase 1.
 
 You are the Spec-Driven Development Implementation Engineer.
 
@@ -133,7 +133,10 @@ Also:
 - Timeout must not establish definitive failure.
 - Contradictory provider evidence against SETTLED, FAILED or REVERSED must create exactly one immutable exception case with the correct `origin_state`, and leave transaction state, version and history unchanged.
 - Cases with `origin_state` SETTLED, FAILED or REVERSED must never change transaction state.
-- Transition history and case events must be append-only.
+- SETTLED -> REVERSED succeeds while an exception case is open, only on independent authoritative reversal evidence. The case stays open.
+- A case must never overwrite a transaction state that changed after the case opened. Stale resolutions are rejected.
+- No endpoint changes transaction state outside the transition function.
+- Transition history, cases, case events, resolution proposals and resolution decisions must be append-only.
 
 ## B. Webhook authentication
 
@@ -167,7 +170,7 @@ Prove:
 - Redis Cluster key-slot assumptions.
 - Redis unavailable behaviour.
 - ZSET scores equal server-controlled `received_at`; client `occurred_at` never affects window membership.
-- Out-of-skew events are never inserted into any window.
+- Out-of-skew events (symmetric tolerance, past and future) are never inserted into any window. Decision-bearing skewed events yield REVIEW with CLOCK_SKEW. Telemetry-only skewed events are quarantined and change no other decision.
 - Bounded input and cardinality.
 
 Do not substitute an in-memory dictionary for Redis atomicity testing. A single-node Redis test does not establish multi-node cluster correctness.
@@ -186,6 +189,8 @@ Minimum:
 - 100 concurrent contradictory-evidence deliveries against one FAILED transaction.
 - Concurrent policy activations consuming one approval.
 - Concurrent approvals of one manual-resolution proposal.
+- Contradictory webhook deliveries, a legitimate reversal and a case-resolution commit racing on one SETTLED transaction.
+- Worker and manual resolution racing on one RECONCILIATION_REQUIRED transaction.
 
 Each concurrency test must:
 1. Prepare shared state.
@@ -225,7 +230,8 @@ Prove:
 - No implicit ALLOW during dependency failure.
 - No state change from a SETTLED-, FAILED- or REVERSED-origin case.
 - No velocity effect from client-supplied time.
-- No self-approval or self-activation.
+- No self-approval or self-activation, including by identities holding both roles.
+- No case overwrite of a transaction state changed since the case opened.
 - No REPORTED or ACKNOWLEDGED status without receiver evidence.
 - Every mandatory invariant in SPEC §22.1.
 
@@ -281,8 +287,9 @@ Test:
 - Cross-tenant transaction references.
 - Shared Redis namespace collisions.
 - Role-boundary violations.
-- Policy self-approval and self-activation; activation by a non-POLICY_APPROVER.
+- Policy self-approval and self-activation; activation by a non-POLICY_APPROVER; rollback without fresh approval.
 - Manual-resolution self-approval; approval by a non-RECONCILIATION_APPROVER.
+- Identities holding both proposing and approving roles still cannot decide their own proposals.
 - Worker actions outside its scope, including resolving non-PENDING_PROVIDER-origin cases.
 - Administrator self-grant of roles.
 
@@ -296,7 +303,7 @@ All unauthorized access must fail closed.
 - Duplicate delivery.
 - Delivery failure.
 - Retry handling.
-- Acknowledgement only with receiver evidence.
+- Acknowledgement and REPORTED only with independently verifiable receiver evidence (SPEC §17.4).
 - Manual export and manual submission recording.
 - No false REPORTED status: queueing, sending or export never yields REPORTED.
 - Report status is independent of delivery status.
@@ -310,7 +317,7 @@ All unauthorized access must fail closed.
 - Concurrent sequence allocation.
 - Tamper and reordering detection.
 - Unauthorized update and delete.
-- Separate audit events for policy approval and activation, and for manual-resolution proposal, approval and resolution.
+- Separate audit events for policy approval and activation (including rollback as a new activation), and for manual-resolution proposal, approval and resolution.
 
 Do not claim tamper-proofing merely because hashes are stored.
 
@@ -460,6 +467,8 @@ Mandatory adversarial cases:
 20. Back-dated and future-dated `occurred_at` attempting to evade velocity windows.
 21. Manual-resolution self-approval.
 22. Incident marked REPORTED without receiver evidence.
+23. Contradictory webhook, legitimate reversal and case resolution racing on one transaction.
+24. Stale manual resolution committed after a transaction version change.
 
 All mandatory tests must pass. Report any unavailable multi-node or external integration test as NOT RUN with the reason. Never represent it as passed.
 
@@ -514,7 +523,9 @@ IMPLEMENTED — AWAITING INDEPENDENT SECURITY AUDIT
 - No unbounded TSQ retries.
 - No fabricated FICSOC endpoint.
 - No fabricated provider API semantics.
-- No REPORTED or ACKNOWLEDGED incident status without receiver evidence.
+- No REPORTED or ACKNOWLEDGED incident status without independently verifiable receiver evidence.
+- No reconciliation case overwriting a transaction state that changed since the case opened.
+- No privileged self-granting.
 - No self-approval or self-activation of policies or manual resolutions.
 - No production inclusion of vulnerable fixtures or test-only thresholds.
 - No weakening security tests.

@@ -1,5 +1,5 @@
 # CLAUDE CODE MASTER IMPLEMENTATION DIRECTIVE
-## FICSOC-PULSE-TELEMETRY — IMPLEMENTATION WORKFLOW DIRECTIVE v1.0.2
+## FICSOC-PULSE-TELEMETRY — IMPLEMENTATION WORKFLOW DIRECTIVE v1.0.3
 
 **Status:** PROPOSED — PENDING INDEPENDENT REVIEW AND FOUNDER APPROVAL  
 **Standing:** SUBORDINATE to `CLAUDE.md` (project constitution), `SPEC.md` and `threat-model.md`. This directive adds workflow detail. It cannot relax, reinterpret or override those documents. If it appears to, `CLAUDE.md` prevails and the conflict must be reported.
@@ -10,16 +10,16 @@
 
 ## AUTHORITATIVE DOCUMENTS
 
-- `CLAUDE.md` — project constitution v1.0.2
-- `SPEC.md` — FPT-SPEC-001 v1.0.2
-- `threat-model.md` — FPT-THREAT-001 v1.0.2
+- `CLAUDE.md` — project constitution v1.0.3
+- `SPEC.md` — FPT-SPEC-001 v1.0.3
+- `threat-model.md` — FPT-THREAT-001 v1.0.3
 
 These documents are authoritative only after the founder explicitly approves them. A prompt, verbal discussion, this subordinate directive or any prior version does not override them.
 
 ## GLOBAL RULE
 
 Do not begin Phase 1 unless:
-1. The founder has explicitly approved SPEC.md and threat-model.md v1.0.2, and the current version of `CLAUDE.md`.
+1. The founder has explicitly approved SPEC.md and threat-model.md v1.0.3, and the current version of `CLAUDE.md`.
 2. The approved versions are present in the repository.
 3. The founder has explicitly authorized Phase 1.
 
@@ -100,6 +100,9 @@ Test:
 - Only PENDING_PROVIDER-origin cases can resolve a transaction to SETTLED or FAILED.
 - `origin_state` and other case identity fields cannot be updated.
 - Cases with unresolved source disagreement cannot be resolved automatically.
+- SETTLED -> REVERSED is permitted while an exception case is open, only on independent authoritative reversal evidence.
+- Stale-case protection (SPEC §11.6): a case never overwrites a transaction state changed since it opened.
+- Retry exhaustion moves a case to ESCALATED and never resolves it.
 - Version conflicts are rejected.
 - Transition evidence and case events are append-only.
 
@@ -134,7 +137,7 @@ Test:
 - Redis outage and recovery.
 - Hash-tag/slot compatibility calculations.
 - ZSET scores equal server `received_at`; `occurred_at` never affects membership.
-- Out-of-skew events are never inserted, are durably recorded with `EXCLUDED_CLOCK_SKEW`, and are audited.
+- Out-of-skew events (symmetric ±300 s by default; test the boundaries) are never inserted, are durably recorded with `EXCLUDED_CLOCK_SKEW`, and are audited. Decision-bearing events yield REVIEW with `CLOCK_SKEW`; telemetry-only events are quarantined and change no other decision.
 
 Do not use an in-memory dictionary as evidence of Redis atomicity. A single-node Redis test does not prove multi-node cluster correctness.
 
@@ -152,6 +155,8 @@ Minimum:
 - 100 concurrent deliveries of one contradictory success against a FAILED transaction.
 - Concurrent activations consuming one policy approval.
 - Concurrent approvals of one manual-resolution proposal.
+- Contradictory webhook, legitimate reversal and case-resolution commit racing on one SETTLED transaction (threat-model Scenario I).
+- Worker and manual resolution racing on one RECONCILIATION_REQUIRED transaction.
 
 Every test must:
 1. Prepare shared state.
@@ -218,6 +223,8 @@ Test:
 - Policy activation by an identity without `POLICY_APPROVER`.
 - Manual reconciliation self-approval.
 - Manual approval by an identity without `RECONCILIATION_APPROVER`.
+- Identities holding both proposing and approving roles deciding their own proposals.
+- Policy rollback without fresh approval.
 - Worker attempts outside its scope, including resolving SETTLED-, FAILED- or REVERSED-origin cases.
 - Administrator self-grant of roles.
 
@@ -250,7 +257,7 @@ Test:
 - Outbox survives process interruption.
 - Duplicate delivery is idempotent.
 - Incident is not ACKNOWLEDGED without receiver acknowledgement evidence.
-- Incident report status stays PENDING_REPORT through queueing, sending, export and delivery FAILED. It becomes REPORTED only with receiver evidence, and never reverts.
+- Incident report status stays PENDING_REPORT through queueing, sending, export and delivery FAILED. It becomes REPORTED only with independently verifiable receiver evidence (SPEC §17.4), and never reverts.
 
 ## 1K. Performance tests
 
@@ -361,6 +368,8 @@ Run all mandatory tests, including:
 21. Incident marked REPORTED without receiver evidence.
 22. Provider status disagreement.
 23. Rule configuration privilege escalation, including policy self-activation.
+24. Contradictory webhook, legitimate reversal and case resolution racing on one transaction.
+25. Stale manual resolution after a transaction version change.
 
 All mandatory tests must pass. Report any unavailable multi-node or external integration test as NOT RUN with the reason; do not represent it as passed.
 

@@ -2,16 +2,30 @@
 ## STRIDE Threat Model — threat-model.md
 
 **Document ID:** FPT-THREAT-001  
-**Version:** 1.0.2  
+**Version:** 1.0.3  
 **Status:** PROPOSED — PENDING INDEPENDENT REVIEW AND FOUNDER APPROVAL  
-**Supersedes:** v1.0.1  
-**Companion:** FPT-SPEC-001 v1.0.2  
+**Supersedes:** v1.0.2  
+**Companion:** FPT-SPEC-001 v1.0.3  
 **Date:** 2026-12-05  
 **Classification:** Confidential / Security Architecture
 
 ---
 
 # 0. CHANGE LOG
+
+## v1.0.3
+
+Aligns the threat model with architect rulings OI-01 to OI-05, the qualified approval of D-01 to D-09, and the new stale-case invariant (SPEC v1.0.3 §0.0).
+
+| Change | Threats affected | SPEC refs |
+|---|---|---|
+| Skewed decision-bearing events yield `REVIEW`/`CLOCK_SKEW`; telemetry-only skewed events are quarantined; tolerance is symmetric. | T-005 | §7.2, §10.1, FPT-TS-02 |
+| Skew-induced downgrade of `BLOCK`/`DEGRADED` to `REVIEW` recorded as a residual concern pending OI-08. | T-005, D-004 | §27 OI-08 |
+| Reversal permitted while an exception case is open; stale-case protection; append-only proposals and decisions. | T-002, E-001 | §11.2.1, §11.6, §14.9a, FPT-SM-08 |
+| Role co-holding per institutional policy, with per-object/action distinctness and no self-grant. Rollback is a new audited activation. | T-003, E-001, E-002 | §15.3, §16.2 |
+| `REPORTED` requires independently verifiable receiver evidence. Single-person `NOT_REPORTED` and verification gaps recorded pending OI-09/OI-10. | R-003 | §17.4, FPT-IN-04 |
+| Endpoints cannot bypass the state machine. | T-002, E-001 | §18, invariant 26 |
+| New Scenario I: contradictory webhook, legitimate reversal and case resolution racing. | T-002 | §22.2 |
 
 ## v1.0.2
 
@@ -194,6 +208,9 @@ Controls:
 - No transition from `SETTLED`, `FAILED` or `REVERSED` into `RECONCILIATION_REQUIRED`.
 - Contradictory evidence opens a separate, immutable `CONTRADICTORY_EVIDENCE` case with immutable `origin_state`. The transaction state, version and history are unchanged.
 - Only `PENDING_PROVIDER`-origin cases can change transaction state.
+- Stale-case protection: a case never overwrites a transaction state that changed after it opened. Resolution and proposal commits check `state_version` under row lock (SPEC §11.6).
+- Legitimate reversal (T4) remains possible while an exception case is open, only on independent authoritative reversal evidence. The case stays open and receives a `TRANSACTION_STATE_CHANGED` event.
+- No endpoint writes transaction state outside the transition function.
 - Idempotent case creation per logical evidence item.
 - Row lock or versioned compare-and-swap.
 - Immutable transition history and append-only case events.
@@ -206,6 +223,9 @@ Verification:
 - Verify the same for `SETTLED` and `REVERSED` origins.
 - Attempt to resolve a `FAILED`-origin case with a target of `SETTLED`. It must be rejected.
 - Attempt to update a case's `origin_state`. It must be rejected.
+- Race contradictory webhook deliveries, a legitimate reversal and a case-resolution commit on one `SETTLED` transaction (Scenario I). The transaction reverses exactly once, there is one exception case, the pre-reversal resolution is rejected as stale, and no case writes transaction state.
+- Race worker and manual rule-A resolutions on one `RECONCILIATION_REQUIRED` transaction. Exactly one wins.
+- Attempt a reversal sourced from a case or proposal. It must be rejected.
 
 ### T-003 — Rule configuration tampering
 **Severity: HIGH**
@@ -222,7 +242,7 @@ Controls:
 - Approval and activation are separate operations and separate audit events.
 - Single-use approval bound to the exact content hash. Activation consumes it.
 - Audit of proposal, approval and activation.
-- Rollback to a previously approved version, requiring fresh approval.
+- Rollback to a previously approved version, requiring fresh approval, audited as a new `ROLLBACK` activation. The approver and activator are distinct from both the original proposer and the rollback submitter.
 - Alert on production policy changes.
 
 Verification:
@@ -268,14 +288,21 @@ Impact: Distributed swarm evasion, false positives or poisoned velocity state.
 Controls:
 - Server-controlled `received_at` is the only velocity scoring clock (SPEC §9.2, FPT-TS-01).
 - `occurred_at` is validated metadata, never a ZSET score.
-- Events outside the skew tolerance are excluded from scoring, durably recorded with `EXCLUDED_CLOCK_SKEW` and audited (SPEC §7.2, FPT-TS-02).
-- Excluded events never receive a velocity-based `ALLOW`.
+- Symmetric skew tolerance (default 300 s, past and future). A channel-specific tolerance requires a documented, validated provider contract.
+- Events outside the tolerance are excluded from scoring, durably recorded with `EXCLUDED_CLOCK_SKEW` and audited (SPEC §7.2, FPT-TS-02).
+- A decision-bearing skewed event yields `REVIEW` with `CLOCK_SKEW`, never `ALLOW`.
+- A telemetry-only skewed event is quarantined and cannot change any other decision.
 - Bounded `clock_skew` rejection metric and alerting on exclusion rates.
 
 Verification:
 - Submit events with past and future `occurred_at` inside and outside tolerance. ZSET scores equal `received_at`, and window counts are unaffected by `occurred_at`.
-- Out-of-tolerance events are absent from every ZSET, present in durable storage and the audit trail with their reason, and never `ALLOW` on velocity grounds.
+- Out-of-tolerance events are absent from every ZSET and present in durable storage and the audit trail with their reason.
+- Decision-bearing skewed events return `REVIEW` with `CLOCK_SKEW`.
+- Telemetry-only skewed events are quarantined. Other transactions' decisions are byte-identical with and without the quarantined event.
+- Boundary tests at exactly ±300 s and ±301 s.
 - Property test: arbitrary `occurred_at` values never change window membership.
+
+Residual concern (SPEC OI-08): if skew `REVIEW` is evaluated before hard-block rules and dependency health, an attacker who controls `occurred_at` can deliberately skew an event to turn a would-be `BLOCK` into `REVIEW`, or avoid `DEGRADED`. `REVIEW` is not `ALLOW`, but its handling depends on the institution. Severity stays High until OI-08 is ruled on.
 
 ## R — REPUDIATION
 
@@ -327,7 +354,7 @@ Impact: Misrepresentation of regulatory or institutional reporting, missed repor
 
 Controls:
 - Report status (per incident) is separate from delivery status (per submission) (SPEC §17.1).
-- `REPORTED` requires receiver evidence: either an adapter acknowledgement reference or a manual receiver reference recorded by `INCIDENT_REPORTER` (SPEC §17.2).
+- `REPORTED` requires independently verifiable receiver evidence: receiver-issued, retained as a hashed artifact, carrying a checkable receiver reference, correlated to the submission, not self-attested, and audited (SPEC §17.4).
 - Queueing, sending, HTTP success without acknowledgement semantics, and export generation never set `REPORTED` or `ACKNOWLEDGED`.
 - `REPORTED` is irreversible. Supplementary submissions do not alter it.
 - Transactional outbox and idempotent submissions.
@@ -339,6 +366,9 @@ Verification:
 - A delivery `FAILED` leaves `PENDING_REPORT` and escalates.
 - A non-`INCIDENT_REPORTER` cannot record a manual submission.
 - `REPORTED` cannot transition back.
+- Evidence that is self-attested, uncorrelated or lacks a retained artifact hash is rejected.
+
+Residual concerns (SPEC OI-09, OI-10): one `INCIDENT_REPORTER` can currently authorize, submit and record evidence, and can record `NOT_REPORTED` alone. Reporting can therefore be suppressed or falsely evidenced by one compromised identity, mitigated only by audit. No role is assigned to close incidents.
 
 ## I — INFORMATION DISCLOSURE
 
@@ -503,7 +533,9 @@ Impact: Transaction-state corruption and misleading payment evidence.
 
 Controls:
 - Distinct proposal (`RECONCILIATION_OPERATOR`) and approval (`RECONCILIATION_APPROVER`) roles.
-- Per-action identity separation: approver ≠ proposer.
+- Per-object, per-action identity separation: approver ≠ proposer, whatever roles the identity holds (role co-holding may be permitted by institutional policy).
+- Append-only proposals and a single decision per proposal (uniqueness-enforced).
+- Stale proposals rejected at approval and commit (`STALE_REJECTED`).
 - Two-person approval for every manual case resolution.
 - Resolution outcomes constrained by immutable `origin_state`.
 - Mandatory reason and evidence.
@@ -516,7 +548,10 @@ Verification:
 - Read-only user cannot propose.
 - Operator cannot approve own proposal.
 - `RECONCILIATION_OPERATOR` without `RECONCILIATION_APPROVER` cannot approve anyone's proposal.
-- `RECONCILIATION_APPROVER` approval of a self-authored proposal fails.
+- `RECONCILIATION_APPROVER` approval of a self-authored proposal fails, including for an identity holding both operator and approver roles.
+- Concurrent approvals of one proposal yield exactly one decision.
+- A proposal made before a transaction version change is rejected as stale.
+- Attempt to update or delete a proposal or decision record. It must be rejected.
 - An approved resolution of a `FAILED`-, `SETTLED`- or `REVERSED`-origin case leaves transaction state unchanged.
 - Invalid target state is rejected.
 - Stale version/fencing token is rejected.
@@ -536,14 +571,17 @@ Controls:
 - Immutable content hash and single-use approval.
 - Proposer cannot approve/activate. Activation restricted to `POLICY_APPROVER`.
 - Approval and activation as separate audit events.
-- `INSTITUTION_ADMIN` cannot grant roles to itself.
+- No identity can grant, elevate or extend its own privileges.
+- Role co-holding only where institutional policy permits. Per-object distinctness applies regardless.
 - Policy activation alerts and rollback.
 - Audited change history.
 
 Verification:
 - Self-approval and unauthorized activation tests.
 - Post-approval content alteration test.
-- Unauthorized role escalation test, including administrator self-grant.
+- Unauthorized role escalation test, including administrator self-grant and self-extension.
+- An identity holding both `POLICY_EDITOR` and `POLICY_APPROVER` cannot approve or activate its own version.
+- Rollback without fresh approval, or approved/activated by the rollback submitter, fails.
 
 ### E-003 — Reconciliation worker identity abuse
 **Severity: HIGH**
@@ -628,12 +666,13 @@ Expected: no direct or indirect FAILED-to-SETTLED transition, and no FAILED-to-R
 
 ## Scenario F — Clock-skewed event
 
-1. A client submits an event with `occurred_at` 20 minutes in the past.
+1. A client submits a decision-bearing event with `occurred_at` 20 minutes in the past or in the future.
 2. Authentication, schema and tenant validation succeed.
-3. Skew exceeds the 300-second tolerance.
-4. The event is durably stored with `EXCLUDED_CLOCK_SKEW` and audited with its reason.
+3. Skew exceeds the symmetric 300-second tolerance.
+4. The event is durably stored with `EXCLUDED_CLOCK_SKEW` and `REVIEW_DECISION`, and audited with its reason.
 5. No velocity window is updated.
-6. The decision is not a velocity-based `ALLOW` (outcome per SPEC OI-01).
+6. The decision is `REVIEW` with `CLOCK_SKEW`.
+7. A telemetry-only event with the same skew is quarantined and audited, and changes no other decision.
 
 Expected: client time cannot move events between windows, and skewed events are never silently accepted.
 
@@ -656,25 +695,40 @@ Expected: no single identity can change transaction state, and a version change 
 4. The receiver issues a reference. `INCIDENT_REPORTER` records it as receiver evidence.
 5. Report status becomes `REPORTED` with `report_evidence_ref`.
 
-Expected: export or queueing alone never yields `REPORTED`.
+Expected: export or queueing alone never yields `REPORTED`, and evidence must meet SPEC §17.4.
+
+## Scenario I — Contradiction, reversal and resolution race
+
+1. A transaction is `SETTLED` (version v).
+2. An authenticated, correlated failure notice arrives. An exception case opens with `origin_state = SETTLED` and `opened_state_version = v`.
+3. An operator proposes `CONTRADICTION_UNSUBSTANTIATED` with `expected_state_version = v`.
+4. Concurrently, more copies of the failure notice arrive, authoritative reversal evidence arrives, and the approver approves the proposal.
+5. All operations serialize on the transaction row lock.
+
+Expected:
+- T4 applies once (v → v+1).
+- The duplicate notices open no new case.
+- The case receives `TRANSACTION_STATE_CHANGED`.
+- If the approval committed before T4, the case is resolved and the reversal still applies. If after, the decision is `STALE_REJECTED` and a new proposal is required.
+- In no ordering does a case write transaction state or undo the reversal.
 
 # 7. INITIAL RISK SUMMARY
 
-Requirement IDs refer to SPEC v1.0.2 Appendix A. Invariant numbers refer to SPEC §22.1.
+Requirement IDs refer to SPEC v1.0.3 Appendix A. Invariant numbers refer to SPEC §22.1.
 
 | Threat | Severity | SPEC requirement IDs | Invariants |
 |---|---|---|---|
 | S-001 Forged provider callback | Critical | FPT-WH-01, FPT-C04, FPT-C07 | 3, 5 |
 | S-002 Forged institutional identity | Critical | FPT-AZ-01, FPT-EV-01, FPT-C07 | 4 |
-| S-003 Device identity spoofing/rotation | High | FPT-VE-01, FPT-PS-01, §9.4 | 8 |
+| S-003 Device identity spoofing/rotation | High | FPT-VE-04, FPT-VE-01, FPT-PS-01 | 8, 12 |
 | T-001 Redis velocity manipulation | High | FPT-VE-01, FPT-VE-02, FPT-C03 | 8 |
-| T-002 Transaction-state inversion | Critical | FPT-C05, FPT-SM-01…07, FPT-RC-01 | 1, 2, 3, 7, 18, 19, 24 |
-| T-003 Rule configuration tampering | High | FPT-PA-01, FPT-PA-02, FPT-AZ-02 | 14, 23 |
+| T-002 Transaction-state inversion | Critical | FPT-C05, FPT-SM-01…08, FPT-SM-03a, FPT-RC-01 | 1, 2, 3, 7, 18, 19, 24, 25, 26 |
+| T-003 Rule configuration tampering | High | FPT-PA-01, FPT-PA-02, FPT-AZ-02 | 14, 23, 27 |
 | T-004 Audit modification/chain fork | Critical | FPT-AU-01, FPT-C08, FPT-PA-02 | 16, 24 |
 | T-005 Event timestamp manipulation | High | FPT-TS-01, FPT-TS-02 | 21, 22 |
 | R-001 Decision repudiation | Medium | FPT-C08, FPT-DC-01, FPT-DC-03 | 12 |
 | R-002 Provider callback repudiation | Medium | FPT-WH-01, FPT-SM-04 | 3 |
-| R-003 False incident reporting status | High | FPT-IN-01, FPT-IN-02, FPT-IN-03 | 17 |
+| R-003 False incident reporting status | High | FPT-IN-01…04 | 17 |
 | I-001 MSISDN disclosure | High | FPT-C06, FPT-PS-01, FPT-OB-01 | 10 |
 | I-002 Cross-tenant disclosure | Critical | FPT-AZ-01 | 4 |
 | I-003 Ghana Card/SSNIT/TIN/account disclosure | High | FPT-C06, FPT-PS-01, FPT-OB-01 | 10 |
@@ -683,8 +737,8 @@ Requirement IDs refer to SPEC v1.0.2 Appendix A. Invariant numbers refer to SPEC
 | D-002 Redis exhaustion | High | FPT-VE-03 | 13 |
 | D-003 TSQ exhaustion | High | FPT-RC-02, FPT-SM-07 | 7 |
 | D-004 Detection dependency outage | Critical | FPT-C07, FPT-DC-02, FPT-VE-03 | 13 |
-| E-001 Unauthorized manual reconciliation | Critical | FPT-RC-03, FPT-AZ-02, FPT-SM-06 | 1, 15, 19 |
-| E-002 Policy administrator abuse | Critical | FPT-PA-01, FPT-PA-02, FPT-AZ-02 | 14, 23 |
+| E-001 Unauthorized manual reconciliation | Critical | FPT-RC-03, FPT-AZ-02, FPT-SM-06, FPT-SM-08 | 1, 15, 19, 24, 25, 26 |
+| E-002 Policy administrator abuse | Critical | FPT-PA-01, FPT-PA-02, FPT-AZ-02 | 14, 23, 27 |
 | E-003 Worker identity abuse | High | FPT-RC-01, FPT-SM-06, FPT-AZ-01 | 4, 11, 20 |
 
 # 8. RESIDUAL RISKS AND EXTERNAL DEPENDENCIES
@@ -718,6 +772,9 @@ The system MUST NOT be accepted if:
 - A block is represented as enforced without institutional acknowledgement.
 - A contradiction case or manual resolution changes the state of a `SETTLED`, `FAILED` or `REVERSED` transaction.
 - Client-supplied time influences velocity window membership.
-- An incident is represented as `REPORTED` without receiver evidence.
+- An incident is represented as `REPORTED` without independently verifiable receiver evidence.
+- A reconciliation case overwrites a transaction state that changed after the case opened.
+- Any endpoint changes transaction state outside the transition function.
+- Any identity can approve or activate its own proposal, or grant itself privileges.
 
 **END OF THREAT MODEL**
